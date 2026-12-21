@@ -11,6 +11,7 @@ find_package(catkin REQUIRED COMPONENTS
   nav_msgs
   roscpp
   std_msgs
+  xmlrpcpp
 )
 
 catkin_package(
@@ -34,6 +35,17 @@ catkin_install_python(PROGRAMS scripts/pose_compare.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-install(FILES launch/pose_compare.launch
-  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/launch
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(safety_test test/safety_test.cpp)
+  if(TARGET safety_test)
+    target_include_directories(safety_test PRIVATE src)
+    target_link_libraries(safety_test ${CMAKE_THREAD_LIBS_INIT})
+  endif()
+endif()
+
+install(TARGETS odom_to_mavros_node
+  RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
+)
+install(DIRECTORY launch config
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )

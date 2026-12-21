@@ -45,34 +45,22 @@ class PoseComparison:
         self.state = None
         bridge_input = rospy.get_param("odom_to_mavros/input_topic", "/Odometry")
         bridge_output = rospy.get_param("odom_to_mavros/output_topic", "/mavros/vision_pose/pose")
+        poses = (
+            ("~input_topic", bridge_input, Odometry),
+            ("~output_topic", bridge_output, PoseStamped),
+            ("~px4_pose_topic", "/mavros/local_position/pose", PoseStamped),
+        )
         self.subscribers = [
-            rospy.Subscriber(
-                rospy.get_param("~input_topic", bridge_input),
-                Odometry, self.receive_lio, queue_size=1, tcp_nodelay=True,
-            ),
-            rospy.Subscriber(
-                rospy.get_param("~output_topic", bridge_output),
-                PoseStamped, self.receive_pose, callback_args=1, queue_size=1, tcp_nodelay=True,
-            ),
-            rospy.Subscriber(
-                rospy.get_param("~px4_pose_topic", "/mavros/local_position/pose"),
-                PoseStamped, self.receive_pose, callback_args=2, queue_size=1, tcp_nodelay=True,
-            ),
-            rospy.Subscriber(
-                rospy.get_param("~state_topic", "/mavros/state"),
-                State, self.receive_state, queue_size=1,
-            ),
+            rospy.Subscriber(rospy.get_param(key, default), msg_type, self.receive_pose,
+                             callback_args=column, queue_size=1, tcp_nodelay=True)
+            for column, (key, default, msg_type) in enumerate(poses)
         ]
-
-    def receive_lio(self, msg):
-        self.save_pose(0, msg.header.frame_id, msg.pose.pose)
+        state_topic = rospy.get_param("~state_topic", "/mavros/state")
+        self.subscribers.append(rospy.Subscriber(state_topic, State, self.receive_state, queue_size=1))
 
     def receive_pose(self, msg, column):
-        self.save_pose(column, msg.header.frame_id, msg.pose)
-
-    def save_pose(self, column, frame, pose):
-        received_at = time.monotonic()
-        sample = Sample(received_at, frame, pose_values(pose))
+        pose = msg.pose.pose if isinstance(msg, Odometry) else msg.pose
+        sample = Sample(time.monotonic(), msg.header.frame_id, pose_values(pose))
         with self.lock:
             self.samples[column] = sample
 

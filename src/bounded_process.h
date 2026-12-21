@@ -12,9 +12,8 @@
 
 extern char** environ;
 
-// One child at a time, with optional prewarming over a private socket:
-// child sends 'R' after initialization, then waits for the parent's 'L'.
-// All polling is nonblocking; a timed-out child is killed and reaped before reuse.
+// Private socket protocol: R = ready, L = request LAND, S = service succeeded.
+// Only one child can own a request. Reap it before starting a replacement.
 class BoundedProcess
 {
 public:
@@ -32,59 +31,49 @@ public:
   }
 
   bool running() const { return pid_ > 0; }
-  bool ready() const { return ready_; }
+  bool ready() const { return running() && phase_ == Phase::Ready; }
 
   int start(const std::string& executable, std::vector<std::string> args,
-            double now, double timeout, bool prepare_only = false)
+            double now, double timeout)
   {
     if (running()) return EBUSY;
     args.insert(args.begin(), executable);
     std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
     for (auto& arg : args) argv.push_back(&arg[0]);
     argv.push_back(nullptr);
 
-    int sockets[2] = {-1, -1};
+    // Both original descriptors close on exec. Only the stdin duplicate survives.
+    int sockets[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) return errno;
     posix_spawn_file_actions_t actions;
-    if (prepare_only) {
-      if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) return errno;
-      int error = ::posix_spawn_file_actions_init(&actions);
-      if (error == 0) {
-        error = ::posix_spawn_file_actions_addclose(&actions, sockets[0]);
-        if (error == 0) error = ::posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
-        if (error == 0) error = ::posix_spawn_file_actions_addclose(&actions, sockets[1]);
-        if (error != 0) ::posix_spawn_file_actions_destroy(&actions);
-      }
-      if (error != 0) { ::close(sockets[0]); ::close(sockets[1]); return error; }
-    }
-
     pid_t child = -1;
-    // Avoid executing C++/ROS code between fork and exec in a multithreaded node.
-    const int error = ::posix_spawn(&child, executable.c_str(),
-        prepare_only ? &actions : nullptr, nullptr, argv.data(), environ);
-    if (prepare_only) {
+    int error = ::posix_spawn_file_actions_init(&actions);
+    if (!error) {
+      error = ::posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
+      if (!error)
+        error = ::posix_spawn(&child, executable.c_str(), &actions, nullptr, argv.data(), environ);
       ::posix_spawn_file_actions_destroy(&actions);
-      ::close(sockets[1]);
     }
-    if (error != 0) { if (sockets[0] >= 0) ::close(sockets[0]); return error; }
+    ::close(sockets[1]);
+    if (error) {
+      ::close(sockets[0]);
+      return error;
+    }
     pid_ = child;
     control_ = sockets[0];
-    started_ = now;
-    timeout_ = timeout;
+    phase_ = Phase::Starting;
+    deadline_ = now + timeout;
     timed_out_ = false;
-    preparing_ = prepare_only;
-    ready_ = false;
     return 0;
   }
 
   int send(double now, double timeout)
   {
-    if (!running() || !ready_) return EINVAL;
+    if (!ready()) return EINVAL;
     if (::send(control_, "L", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1) return errno;
-    closeControl();
-    ready_ = false;
-    preparing_ = false;
-    started_ = now;
-    timeout_ = timeout;
+    phase_ = Phase::Calling;
+    deadline_ = now + timeout;
     return 0;
   }
 
@@ -93,38 +82,58 @@ public:
     if (!running()) return Result::Idle;
     int status = 0;
     const pid_t reaped = ::waitpid(pid_, &status, WNOHANG);
-    if (reaped == 0) {
-      if (preparing_ && !ready_ && !timed_out_) {
-        char message = 0;
-        const ssize_t count = ::recv(control_, &message, 1, MSG_DONTWAIT);
-        if (count == 1 && message == 'R') ready_ = true;
-        else if (count == 0 || count == 1 ||
-                 (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
-          ::kill(pid_, SIGKILL); // Broken readiness protocol; reap before retrying.
-      }
-      if (!ready_ && !timed_out_ && now - started_ >= timeout_) {
-        ::kill(pid_, SIGKILL);
-        timed_out_ = true;
-      }
-      return ready_ ? Result::Ready : Result::Running;
-    }
     if (reaped < 0 && errno != ECHILD) return Result::Running;
-    pid_ = -1;
-    ready_ = false;
-    closeControl();
-    if (timed_out_) return Result::TimedOut;
-    return reaped > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0
-        ? Result::Success : Result::Failed;
+    if (reaped != 0) {
+      // A successful response can precede a stalled ROS shutdown and SIGKILL.
+      const bool called = phase_ == Phase::Calling;
+      const bool receipt = called && receive() == 'S';
+      pid_ = -1;
+      closeControl();
+      if (receipt) return Result::Success;
+      if (timed_out_) return Result::TimedOut;
+      return called && reaped > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0
+          ? Result::Success : Result::Failed;
+    }
+
+    if (timed_out_) return Result::Running;
+    if (phase_ == Phase::Starting) {
+      const int message = receive();
+      if (message == 'R') phase_ = Phase::Ready;
+      else if (message != -1) ::kill(pid_, SIGKILL);
+    }
+    if (ready()) return Result::Ready;
+    if (now >= deadline_) {
+      ::kill(pid_, SIGKILL);
+      timed_out_ = true;
+    }
+    return Result::Running;
   }
 
 private:
-  void closeControl() { if (control_ >= 0) { ::close(control_); control_ = -1; } }
+  // -1 means no byte available yet; EOF or protocol failure is terminal.
+  int receive() const
+  {
+    unsigned char byte;
+    ssize_t n;
+    do {
+      n = ::recv(control_, &byte, 1, MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    if (n == 1) return byte;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -1;
+    return 0;
+  }
+
+  void closeControl()
+  {
+    if (control_ >= 0) ::close(control_);
+    control_ = -1;
+  }
+
+  enum class Phase { Starting, Ready, Calling };
   pid_t pid_ = -1;
   int control_ = -1;
-  double started_ = 0.0;
-  double timeout_ = 0.0;
+  Phase phase_ = Phase::Starting;
+  double deadline_ = 0.0;
   bool timed_out_ = false;
-  bool preparing_ = false;
-  bool ready_ = false;
 };
 #endif

@@ -1,7 +1,6 @@
 #ifndef ODOM_TO_MAVROS_SAFETY_MONITOR_H
 #define ODOM_TO_MAVROS_SAFETY_MONITOR_H
 
-#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -10,6 +9,8 @@
 class SafetyMonitor
 {
 public:
+  static constexpr int kMaxSamples = 4096;
+
   struct Config
   {
     double measurement_timeout = 0.2;
@@ -23,7 +24,7 @@ public:
   enum class Fault { None, StartupTimeout, Timeout, InvalidSequence, PoorQuality };
 
   SafetyMonitor(const Config& config, double now)
-    : config_(config), startup_deadline_(now + config.startup_timeout) {}
+    : config_(config), deadline_(now + config.startup_timeout) {}
 
   bool accept(double now, double measurement_age)
   {
@@ -32,8 +33,8 @@ public:
         measurement_age >= config_.measurement_timeout)
       return false;
     // Delay already consumed part of this measurement's usable lifetime.
-    const double deadline = now + config_.measurement_timeout - measurement_age;
-    deadline_ = active_ ? std::max(deadline_, deadline) : deadline;
+    // A forward step of ROS time can invalidate the previous clock mapping.
+    deadline_ = now + (config_.measurement_timeout - measurement_age);
     active_ = true;
     consecutive_invalid_ = 0;
     recordSample(now, true);  // One good sample does not erase the quality window.
@@ -57,9 +58,8 @@ public:
   {
     std::lock_guard<std::mutex> lock(mutex_);
     pruneSamples(now);
-    if (!active_)
-      return now >= startup_deadline_ ? Fault::StartupTimeout : Fault::None;
-    if (now >= deadline_) return Fault::Timeout;
+    if (now >= deadline_) return active_ ? Fault::Timeout : Fault::StartupTimeout;
+    if (!active_) return Fault::None;
     if (consecutive_invalid_ >= config_.consecutive_invalid_count &&
         now - first_invalid_ >= config_.invalid_duration)
       return Fault::InvalidSequence;
@@ -74,30 +74,25 @@ private:
   struct Sample { double time; bool valid; };
   void pruneSamples(double now)
   {
-    while (!samples_.empty() && now - samples_.front().time > config_.quality_window) {
+    while (!samples_.empty() &&
+           (samples_.size() > kMaxSamples || now - samples_.front().time > config_.quality_window)) {
       if (!samples_.front().valid) --invalid_samples_;
       samples_.pop_front();
     }
   }
   void recordSample(double now, bool valid)
   {
-    pruneSamples(now);
-    // Bound memory even if a faulty source floods the callback queue.
-    if (samples_.size() >= 4096) {
-      if (!samples_.front().valid) --invalid_samples_;
-      samples_.pop_front();
-    }
     samples_.push_back({now, valid});
     if (!valid) ++invalid_samples_;
+    pruneSamples(now);
   }
 
   const Config config_;
-  const double startup_deadline_;
+  double deadline_;
   std::mutex mutex_;
   std::deque<Sample> samples_;
   unsigned invalid_samples_ = 0;
   bool active_ = false;
-  double deadline_ = 0.0;
   double first_invalid_ = 0.0;
   double last_invalid_ = 0.0;
   unsigned consecutive_invalid_ = 0;

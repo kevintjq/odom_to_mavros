@@ -21,7 +21,6 @@ public:
   }
   bool pending() const { return state_ == State::Pending; }
   bool sent() const { return state_ == State::Sent; }
-  bool triggered() const { return state_ != State::Monitoring; }
   const std::string& reason() const { return reason_; }
 
 private:

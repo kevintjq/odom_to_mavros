@@ -42,6 +42,7 @@
 ```bash
 sudo apt install \
   ros-${ROS_DISTRO}-mavros \
+  ros-${ROS_DISTRO}-mavros-extras \
   ros-${ROS_DISTRO}-diagnostic-msgs \
   libeigen3-dev
 ```
@@ -63,7 +64,7 @@ catkin_make
 
 ### 4. 配置与启动
 
-在 [odom_to_mavros.yaml](config/odom_to_mavros.yaml) 中填写外参和监控参数；需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。
+在 [odom_to_mavros.yaml](config/odom_to_mavros.yaml) 中填写外参和监控参数；需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。该启动文件会先清理节点私有参数，避免同名重启沿用旧外参；请勿依赖预先写入的私有参数。多机部署需分别配置输入、输出，并显式 remap 绝对服务名 `/mavros/set_mode`，仅设置命名空间不够。
 
 加载工作空间环境：
 
@@ -127,7 +128,8 @@ roslaunch odom_to_mavros pose_compare.launch
 
 - 使用与本机 ROS 时间一致的真实采集时间，不能用转发时间覆盖旧测量。
 - 位置单位为米，姿态为有效四元数；里程计应描述配置中定义的 LIO body。
-- 上游世界坐标约定与 MAVROS 输入保持一致。`frame_id` 只是标签，不执行世界坐标转换。
+- MAVROS 1.x 的 vision_pose 插件需要世界 ENU、输出机体 FLU（前左上）。外参中的 FCU body 使用该 FLU 约定，不能直接套用飞控原生 FRD。核对上游输出参考点、轴向、原点与 PX4 外部视觉杆臂配置。`frame_id` 只是标签，不执行世界坐标转换。
+- 确认 MAVROS 已启用 vision_pose 插件且订阅 PoseStamped。诊断中的订阅数、worker 就绪和服务成功均不证明 PX4 已接收或融合。
 
 不要求额外的 LIO 健康话题，也不要求输入固定频率。节点自动估计输入频率，不发布 TF。
 
@@ -166,6 +168,8 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 ### 什么时候触发
 
+收到首帧有效位姿前，只判断启动超时。收到后，才判断测量过期、连续异常和间歇性异常。
+
 | 判据 | 默认条件 |
 | --- | --- |
 | 启动超时 | 5 秒内没有首帧有效位姿 |
@@ -175,7 +179,7 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 检查覆盖零/重复/倒序/过旧/明显超前时间戳、NaN/Inf、无效四元数、异常协方差、非法外参变换结果和不合理运动。单帧异常先丢弃；正常帧会清零连续计数，但不会清空异常比例窗口。
 
-阈值应结合实际链路延迟和飞行日志调整。仅凭里程计不能可靠识别缓慢绝对漂移、时间戳正常更新的数值冻结或数值正常的坐标系错误。
+有效测量周期加链路延迟、抖动和调度余量应小于测量超时。默认 0.2 秒不能可靠支持 5 Hz。仅凭里程计不能可靠识别缓慢绝对漂移、时间戳正常更新的数值冻结或数值正常的坐标系错误。
 
 ### 触发后怎么处理
 
@@ -187,7 +191,7 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 **完成标准是 LAND 请求成功发送。** 本节点不确认飞控实际模式、不接管降落执行；下一次飞行需要重新启动节点。触发后，位姿过滤与转发仍按原有规则工作。
 
-设置 `enable_vision_pose_timeout_protection: false` 可关闭 LAND 触发与预准备进程，保留输入过滤和诊断。
+设置 `enable_vision_pose_timeout_protection: false` 时不启动看门狗线程和 LAND 工作进程，保留输入过滤和诊断。
 
 ## 参数参考
 
@@ -219,9 +223,9 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 **运动阈值。** 默认允许线速度为 `max_flight_speed × 2`；单帧位移阈值随输入频率学习，并考虑实际有效测量间隔。输入低频本身只告警。六个协方差对角元素要求有限且非负，位置方差上限为 `4 m²`，姿态为 `1 rad²`。
 
-**请求进程。** 使用 `posix_spawn` 提前完成 ROS 初始化，通过私有本地 socket 等待命令。准备和调用分别计时；失败或超时后回收，等待 0.5 秒重建，避免积累阻塞线程。若触发时尚未准备完成，Pending 任务会等待准备或重建。退出节点时清理在途进程。
+**请求进程。** ROS1 同步服务调用可能一直阻塞。节点用 `posix_spawn` 预热一个可单独终止的子进程，避免阻塞位姿转发或看门狗。私有 socket 中 `R` 表示初始化完成，`L` 表示发起请求，`S` 表示收到成功响应。准备和调用分别计时；失败或超时后先回收，再等 0.5 秒重建。
 
-超时不能撤销已经送出的命令，重试可能再次发送 LAND。独立线程和预准备进程不提供硬实时保证；调度、系统负载、服务发现与通信仍会影响发送延迟。
+服务成功后，工作进程在 ROS 清理前经本地 socket 发送成功标记。父进程回收时检查标记或正常退出码，避免仅因清理超时重试。超时不能撤销已经送出的命令，回执丢失仍可能再次发送 LAND。独立线程和预准备进程不提供硬实时保证；调度、系统负载、服务发现与通信仍会影响发送延迟。
 
 </details>
 
