@@ -17,7 +17,7 @@ extern char** environ;
 class BoundedProcess
 {
 public:
-  enum class Result { Idle, Running, Ready, Success, Failed, TimedOut };
+  enum class Result { None, Success, Failed, TimedOut };
   BoundedProcess() = default;
   BoundedProcess(const BoundedProcess&) = delete;
   BoundedProcess& operator=(const BoundedProcess&) = delete;
@@ -26,8 +26,7 @@ public:
     closeControl();
     if (pid_ <= 0) return;
     ::kill(pid_, SIGKILL);
-    int status;
-    while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
+    while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
   }
 
   bool running() const { return pid_ > 0; }
@@ -79,10 +78,10 @@ public:
 
   Result poll(double now)
   {
-    if (!running()) return Result::Idle;
+    if (!running()) return Result::None;
     int status = 0;
     const pid_t reaped = ::waitpid(pid_, &status, WNOHANG);
-    if (reaped < 0 && errno != ECHILD) return Result::Running;
+    if (reaped < 0 && errno != ECHILD) return Result::None;
     if (reaped != 0) {
       // A successful response can precede a stalled ROS shutdown and SIGKILL.
       const bool called = phase_ == Phase::Calling;
@@ -95,18 +94,17 @@ public:
           ? Result::Success : Result::Failed;
     }
 
-    if (timed_out_) return Result::Running;
+    if (timed_out_) return Result::None;
     if (phase_ == Phase::Starting) {
       const int message = receive();
       if (message == 'R') phase_ = Phase::Ready;
       else if (message != -1) ::kill(pid_, SIGKILL);
     }
-    if (ready()) return Result::Ready;
-    if (now >= deadline_) {
+    if (!ready() && now >= deadline_) {
       ::kill(pid_, SIGKILL);
       timed_out_ = true;
     }
-    return Result::Running;
+    return Result::None;
   }
 
 private:

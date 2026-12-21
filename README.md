@@ -64,7 +64,13 @@ catkin_make
 
 ### 4. 配置与启动
 
-在 [odom_to_mavros.yaml](config/odom_to_mavros.yaml) 中填写外参和监控参数；需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。该启动文件会先清理节点私有参数，避免同名重启沿用旧外参；请勿依赖预先写入的私有参数。多机部署需分别配置输入、输出，并显式 remap 绝对服务名 `/mavros/set_mode`，仅设置命名空间不够。
+打开 [odom_to_mavros.yaml](config/odom_to_mavros.yaml)，按三组核对配置：
+
+1. **安装外参**：填写标定的位置和姿态。只有两个机体坐标系的原点和轴向都重合时，才使用全零外参。
+2. **飞行性能**：按机型填写正常飞行的最大线速度和角速度。这两项只用于过滤异常位姿，不会限制飞控速度。
+3. **失效保护**：确认 LAND 开关、等待首帧的时间和有效测量超时。
+
+需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。该启动文件会先清理节点私有参数，避免同名重启沿用旧外参；请勿依赖预先写入的私有参数。多机部署需分别配置输入、输出，并显式 remap 绝对服务名 `/mavros/set_mode`，仅设置命名空间不够。
 
 加载工作空间环境：
 
@@ -145,15 +151,8 @@ roslaunch odom_to_mavros pose_compare.launch
 
 ```yaml
 extrinsic:
-  translation:
-    x: 0.12
-    y: -0.03
-    z: 0.08
-  rotation:
-    unit: deg
-    roll: 0.0
-    pitch: 0.0
-    yaw: 5.0
+  translation: {x: 0.12, y: -0.03, z: 0.08}
+  rotation: {unit: deg, roll: 0.0, pitch: 0.0, yaw: 5.0}
 ```
 
 以上仅为格式示例，实际值应来自安装测量或标定。旋转顺序为 `Rz(yaw) Ry(pitch) Rx(roll)`，输出关系为：
@@ -168,7 +167,7 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 ### 什么时候触发
 
-收到首帧有效位姿前，只判断启动超时。收到后，才判断测量过期、连续异常和间歇性异常。
+收到首帧有效位姿前，只有启动超时会触发保护。收到后，才判断测量过期、连续异常和间歇性异常。首帧前被拒绝的样本仍计入尚未过期的异常比例窗口。
 
 | 判据 | 默认条件 |
 | --- | --- |
@@ -195,22 +194,32 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 ## 参数参考
 
-常用参数在 [配置文件](config/odom_to_mavros.yaml) 中修改：
+安装位置和姿态见[外参配置](#外参配置)。[默认配置](config/odom_to_mavros.yaml)中的飞行性能和失效保护参数如下：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `max_flight_speed` | `5.0` | 正常飞行速度上限，m/s |
-| `max_angular_speed` | `180.0` | 正常角速度上限，deg/s |
+| `max_flight_speed` | `5.0` | 正常最大线速度，m/s；超过设定值的 2 倍时丢弃位姿 |
+| `max_angular_speed` | `180.0` | 最大角速度，deg/s；超过设定值时丢弃位姿 |
+| `enable_vision_pose_timeout_protection` | `true` | 定位失效时是否请求 LAND |
 | `startup_timeout` | `5.0` | 等待首帧有效数据，秒 |
-| `vision_pose_timeout` | `0.2` | 有效测量年龄上限，秒 |
+| `vision_pose_timeout` | `0.2` | 最后有效测量的保护超时，秒；单帧转发期限可能更短 |
+
+<details>
+<summary>可选参数：异常判定和 LAND 请求超时</summary>
+
+以下参数未填写时仍按表中默认值生效。需要调整时，将对应项加到 YAML 顶层，与 `startup_timeout` 对齐。旧版 YAML 仍可使用。
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
 | `invalid_pose_min_count` | `3` | 连续异常条数下限 |
-| `invalid_pose_timeout` | `0.05` | 连续异常最短持续时间，秒 |
+| `invalid_pose_timeout` | `0.05` | 连续异常最短持续时间，也是异常比例判定的最小样本跨度，秒 |
 | `quality_window` | `0.2` | 异常比例统计窗口，秒 |
 | `quality_min_samples` | `10` | 窗口样本数下限 |
 | `max_invalid_ratio` | `0.7` | 窗口异常比例触发门限 |
-| `enable_vision_pose_timeout_protection` | `true` | 是否发送 LAND |
 | `land_worker_startup_timeout` | `2.0` | 请求进程准备超时，秒 |
 | `land_service_timeout` | `0.3` | 唤醒后调用/退出超时，秒 |
+
+</details>
 
 话题参数 `input_topic`、`output_topic` 和消息标签 `frame_id` 位于现有 launch 的节点参数中，不是 launch 命令行参数。
 
@@ -220,6 +229,8 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 **时钟与队列。** 看门狗使用独立回调队列和线程，每 10 ms 检查。超时、重试和频率统计使用单调时钟；ROS 时间用于判断采集时间。输入/输出队列均为 1，输入启用 TCP_NODELAY。
 
 **测量期限。** 已延迟 0.15 秒的数据在 0.2 秒门限下只剩约 0.05 秒，不因刚转发就重新获得完整期限。容忍最多 0.1 秒的未来偏差，不因此延长有效期。
+
+**转发期限。** 初始上限为 `vision_pose_timeout`。节点首次从跨度至少 1 秒的收包记录估计出频率 `f`（Hz）后，转发上限固定为 `min(vision_pose_timeout, max(0.2, 3 / f))` 秒。例如，输入为 30 Hz、保护超时设为 0.5 秒时，年龄达到 0.2 秒的单帧仍会被丢弃。
 
 **运动阈值。** 默认允许线速度为 `max_flight_speed × 2`；单帧位移阈值随输入频率学习，并考虑实际有效测量间隔。输入低频本身只告警。六个协方差对角元素要求有限且非负，位置方差上限为 `4 m²`，姿态为 `1 rad²`。
 
@@ -244,8 +255,6 @@ rostopic hz /Odometry
 ```bash
 rostopic echo /diagnostics
 ```
-
-根据丢弃计数检查时间戳、数值、外参及运动阈值。只修改 `frame_id` 不会修正坐标系方向。
 
 同时确认桥接输出频率：
 

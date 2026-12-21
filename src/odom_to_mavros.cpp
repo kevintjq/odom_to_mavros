@@ -5,7 +5,6 @@
 #include <Eigen/Geometry>
 #include <diagnostic_msgs/DiagnosticArray.h>
 #include <diagnostic_msgs/DiagnosticStatus.h>
-#include <diagnostic_msgs/KeyValue.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <mavros_msgs/SetMode.h>
 #include <nav_msgs/Odometry.h>
@@ -24,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 class LioToMavros
@@ -112,8 +112,8 @@ private:
     }
 
     const auto fault = safety_->fault(steadyNow());
-    if (fault != SafetyMonitor::Fault::None && land_task_.latch(faultName(fault)))
-      ROS_ERROR("LIO failure: %s. LAND request pending.", land_task_.reason().c_str());
+    if (fault != SafetyMonitor::Fault::None && land_task_.latch())
+      ROS_ERROR("LIO failure: %s. LAND request pending.", faultName(fault));
 
     if (!worker_.running()) return prepareLandWorker();
     if (!land_task_.pending() || !worker_.ready() || !ros::ok() || ros::isShuttingDown()) return;
@@ -415,11 +415,12 @@ private:
         Eigen::AngleAxisd(rpy.z(), Eigen::Vector3d::UnitZ()) *
         Eigen::AngleAxisd(rpy.y(), Eigen::Vector3d::UnitY()) *
         Eigen::AngleAxisd(rpy.x(), Eigen::Vector3d::UnitX());
-    const Eigen::Matrix3d R = rotation.toRotationMatrix();
+    const Eigen::Isometry3d fcu_from_lio = Eigen::Translation3d(offset) * rotation;
+    const auto R = fcu_from_lio.linear();
     if (!R.allFinite() || !(R.transpose() * R).isApprox(Eigen::Matrix3d::Identity(), 1e-9) ||
         std::abs(R.determinant() - 1.0) > 1e-9)
       throw std::runtime_error("Invalid rigid transform");
-    lio_from_fcu_ = (Eigen::Translation3d(offset) * rotation).inverse();
+    lio_from_fcu_ = fcu_from_lio.inverse();
     ROS_INFO("T_fcu_lio xyz [%.4f %.4f %.4f], rpy rad [%.4f %.4f %.4f]",
              offset.x(), offset.y(), offset.z(), rpy.x(), rpy.y(), rpy.z());
   }
