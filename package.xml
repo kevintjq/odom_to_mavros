@@ -9,13 +9,10 @@
 
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>eigen</build_depend>
-  <build_depend>xmlrpcpp</build_depend>
   <depend>diagnostic_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>mavros_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>roscpp</depend>
-  <depend>std_msgs</depend>
-  <exec_depend>rospy</exec_depend>
-  <exec_depend>xmlrpcpp</exec_depend>
+  <depend>xmlrpcpp</depend>
 </package>

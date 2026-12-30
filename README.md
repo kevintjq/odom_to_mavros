@@ -1,6 +1,6 @@
 <h1 align="center">Odom to MAVROS</h1>
 
-<p align="center">LIO 位姿桥接 · 机体外参转换 · 单次飞行 LAND 请求保护</p>
+<p align="center">LIO 位姿桥接 · 机体外参转换 · 定位异常监测与 LAND 模式确认</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/ROS-1-22314E?style=flat-square" alt="ROS1">
@@ -11,7 +11,6 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
-  <a href="#终端位姿对比">终端位姿对比</a> ·
   <a href="#接口与数据">接口与数据</a> ·
   <a href="#外参配置">外参配置</a> ·
   <a href="#失效保护">失效保护</a> ·
@@ -21,15 +20,14 @@
 
 ---
 
-将 LIO 的 `nav_msgs/Odometry` 转换为 MAVROS 可用的完整位姿。节点在内部判断输入是否失效，触发后持续尝试发送 `AUTO.LAND`，成功发送一次即完成本次保护任务。
+将 LIO 的 `nav_msgs/Odometry` 转换为 MAVROS 可用的完整位姿。飞控已连接并解锁时，节点在判定定位失效后请求 `AUTO.LAND`，并通过 `/mavros/state` 确认飞控模式。
 
 | 能力 | 说明 |
 | --- | --- |
 | 位姿桥接 | 发布位置与四元数，默认输出到 `/mavros/vision_pose/pose` |
 | 外参转换 | 从 YAML 加载 LIO body 到 FCU body 的 6DoF 外参 |
-| 终端对比 | 同屏查看 LIO 原始位姿、桥接输出和 PX4 本地估计 |
 | 输入检查 | 检查时间戳、数值、协方差、运动连续性及窗口异常比例 |
-| 单次任务 | 触发后保持待发送；成功发送一次后不再重复请求 |
+| 模式确认 | 根据飞控心跳决定重试、确认或停止请求 |
 
 ## 快速开始
 
@@ -70,7 +68,7 @@ catkin_make
 2. **飞行性能**：按机型填写正常飞行的最大线速度和角速度。这两项只用于过滤异常位姿，不会限制飞控速度。
 3. **失效保护**：确认 LAND 开关、等待首帧的时间和有效测量超时。
 
-需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。该启动文件会先清理节点私有参数，避免同名重启沿用旧外参；请勿依赖预先写入的私有参数。多机部署需分别配置输入、输出，并显式 remap 绝对服务名 `/mavros/set_mode`，仅设置命名空间不够。
+需要更换话题时修改 [launch 文件](launch/odom_to_mavros.launch)。该启动文件会先清理节点私有参数，避免同名重启沿用旧外参；请勿依赖预先写入的私有参数。多机部署需分别配置输入、输出，并同时 remap `/mavros/state` 和 `/mavros/set_mode` 到同一架飞行器，仅设置命名空间不够。
 
 加载工作空间环境：
 
@@ -84,42 +82,9 @@ source ~/catkin_ws/devel/setup.bash
 roslaunch odom_to_mavros odom_to_mavros.launch
 ```
 
-> 默认开启保护。启动后 **5 秒**仍无首帧有效数据也会触发 LAND 请求，地面冷启动同样适用。请先运行上游，或按实际初始化时间调整 `startup_timeout`。
-
-## 终端位姿对比
-
-桥接节点运行后，新开一个终端标签页，加载同一个工作空间并启动看板。看板使用 ROS Noetic 和 Python 3，按 `Ctrl+C` 可退出该终端中的看板。
-
-```bash
-source ~/catkin_ws/devel/setup.bash
-roslaunch odom_to_mavros pose_compare.launch
-```
-
-| 列 | 数据来源 | 默认话题 |
-| --- | --- | --- |
-| `LIO` | 原始里程计 | `/Odometry` |
-| `VISION OUT` | 外参转换后的桥接输出 | `/mavros/vision_pose/pose` |
-| `PX4` | 飞控本地估计 | `/mavros/local_position/pose` |
-
-同一行可对照 XYZ（米）与 Roll、Pitch、Yaw（度）。`Frame` 显示坐标系名称，`RX age` 显示距上次收包的时间。末尾可查看 PX4 的飞行模式、连接和解锁状态。
-
-| 收包状态 | 含义 |
-| --- | --- |
-| `LIVE` | 最近 1 秒内收到数值有效的位姿 |
-| `WAIT` | 等待首帧，对应数值显示 `--` |
-| `INVALID` | 最新位姿数值无效，对应数值显示 `--` |
-| `STALE` | 满 1 秒未收到更新，对应数值显示 `--` |
-
-看板显示各话题最新收到的样本。逐轴比较数值前，请确认坐标轴方向和原点一致，并选取时间接近的样本。
-
-<details>
-<summary>直接运行脚本与自定义话题</summary>
-
-加载工作空间后，也可以在仓库根目录执行 `python3 scripts/pose_compare.py`，或用 `rosrun odom_to_mavros pose_compare.py` 启动。
-
-看板会读取同一命名空间下桥接节点的输入和输出话题。直接运行脚本时，可在命令后追加 `_input_topic:=...`、`_output_topic:=...`、`_px4_pose_topic:=...` 或 `_state_topic:=...` 覆盖订阅话题。
-
-</details>
+> 默认开启保护。未解锁时只诊断。解锁不等于离地，解锁时仍存在的定位故障可立即触发 LAND。请先确认上游定位正常。
+>
+> PX4 多旋翼需要可用的本地位置估计才能进入 [Land 模式](https://docs.px4.io/main/en/flight_modes_mc/land)。估计失效时切换可能被拒绝。应在 SITL 中验证对应固件的失定位保护、人工接管和本节点的交互。
 
 ## 接口与数据
 
@@ -127,6 +92,7 @@ roslaunch odom_to_mavros pose_compare.launch
 | --- | --- | --- |
 | `/Odometry` | `nav_msgs/Odometry` | LIO 输入 |
 | `/mavros/vision_pose/pose` | `geometry_msgs/PoseStamped` | 转换后的完整位姿 |
+| `/mavros/state` | `mavros_msgs/State` | 连接、解锁、模式和心跳时间 |
 | `/mavros/set_mode` | `mavros_msgs/SetMode` 服务 | 发送 `AUTO.LAND` |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | 输入统计与请求状态 |
 
@@ -184,11 +150,13 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 | 状态 | 行为 |
 | --- | --- |
-| `Monitoring` | 检查输入，转发有效位姿，提前准备请求进程 |
-| `Pending` | 故障判定已成立；即使里程计恢复，也保持任务并继续重试 |
-| `Sent` | 服务返回 `mode_sent=true`；本次请求任务完成，不再重复发送 |
+| `Monitoring` | 监测故障。仅在收到已连接、已解锁、模式非空且年龄小于 2.5 秒的状态时触发任务 |
+| `Pending` | 锁存故障，等待工作进程就绪。定位恢复不取消任务 |
+| `AwaitingMode` | 已向工作进程下达指令。若收到新的有效心跳且模式仍未改变，至少间隔 2 秒再试，无固定次数上限 |
+| `Confirmed` | 飞控报告 `AUTO.LAND`，包括触发时已处于该模式。停止请求，不判断是否触地 |
+| `ModeChanged` | 等待期间观测到其他模式变化，停止请求，避免覆盖人工操作或其他保护 |
 
-**完成标准是 LAND 请求成功发送。** 本节点不确认飞控实际模式、不接管降落执行；下一次飞行需要重新启动节点。触发后，位姿过滤与转发仍按原有规则工作。
+`mode_sent=true` 只表示服务已发送命令。断联、状态过期或没有新心跳时暂停重试。收到有效的上锁状态后复位；未观测到上锁时不会自动开始下一轮任务。已发送的命令无法撤回。触发后继续按原规则过滤和转发位姿。
 
 设置 `enable_vision_pose_timeout_protection: false` 时不启动看门狗线程和 LAND 工作进程，保留输入过滤和诊断。
 
@@ -232,7 +200,7 @@ T_world_fcu = T_world_lio_body × inverse(T_fcu_lio_body)
 
 **转发期限。** 初始上限为 `vision_pose_timeout`。节点首次从跨度至少 1 秒的收包记录估计出频率 `f`（Hz）后，转发上限固定为 `min(vision_pose_timeout, max(0.2, 3 / f))` 秒。例如，输入为 30 Hz、保护超时设为 0.5 秒时，年龄达到 0.2 秒的单帧仍会被丢弃。
 
-**运动阈值。** 默认允许线速度为 `max_flight_speed × 2`；单帧位移阈值随输入频率学习，并考虑实际有效测量间隔。输入低频本身只告警。六个协方差对角元素要求有限且非负，位置方差上限为 `4 m²`，姿态为 `1 rad²`。
+**运动阈值。** 默认允许线速度为 `max_flight_speed × 2`；用相邻有效测量的时间差乘以线速度或角速度上限，分别判断位移和转角。输入低频本身只告警。六个协方差对角元素要求有限且非负，位置方差上限为 `4 m²`，姿态为 `1 rad²`。
 
 **请求进程。** ROS1 同步服务调用可能一直阻塞。节点用 `posix_spawn` 预热一个可单独终止的子进程，避免阻塞位姿转发或看门狗。私有 socket 中 `R` 表示初始化完成，`L` 表示发起请求，`S` 表示收到成功响应。准备和调用分别计时；失败或超时后先回收，再等 0.5 秒重建。
 
@@ -270,13 +238,18 @@ rostopic echo -n 1 /mavros/vision_pose/pose
 
 若修改了 launch 中的话题名，请同步替换上述命令中的话题。输入有频率而输出没有时，可在 `/diagnostics` 中对照 `received_count`、`published_count` 与各项丢弃计数定位原因；输出正常仅表示桥接正在发布，不代表飞控已融合该位姿。
 
-### 刚启动就触发 LAND
+### 已触发但未进入 LAND
 
-检查上游是否已就绪，以及 `startup_timeout` 是否覆盖 LIO 初始化时间。该规则对地面冷启动与空中重启都生效，本节点不判断飞机是否在空中。
+检查 `/diagnostics` 中的 `land_state`、`land_fcu_eligible` 和 `auto_land_result`，并对照 `/mavros/state` 和 PX4 日志核对模式、时钟、位置估计与拒绝原因。仅凭请求成功无法判断实际降落结果。
 
-### 数据恢复后还在重试
+## 本地状态机测试
 
-这是单次任务设计：判定失效后保持 Pending，直到成功发送。恢复输入不会取消任务。
+在项目根目录运行，测试不连接飞控。
+
+```bash
+g++ -std=c++11 -pthread -Isrc test/landing_test.cpp -o /tmp/odom_landing_test
+/tmp/odom_landing_test
+```
 
 ## 许可证
 

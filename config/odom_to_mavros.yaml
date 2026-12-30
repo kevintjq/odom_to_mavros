@@ -7,7 +7,7 @@ extrinsic:
 max_flight_speed: 5.0     # m/s，线速度判定阈值为此值的 2 倍
 max_angular_speed: 180.0  # deg/s
 
-# 失效保护：定位失效时请求 AUTO.LAND，地面启动同样生效。
+# 失效保护：飞控连接且解锁后，定位失效时请求 AUTO.LAND，并通过 /mavros/state 确认。
 enable_vision_pose_timeout_protection: true
 startup_timeout: 5.0      # 等待首帧有效位姿（秒）
 vision_pose_timeout: 0.2  # 最后有效位姿的最大年龄（秒，含传输延迟）

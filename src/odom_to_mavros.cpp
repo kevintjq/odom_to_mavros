@@ -7,6 +7,7 @@
 #include <diagnostic_msgs/DiagnosticStatus.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <mavros_msgs/SetMode.h>
+#include <mavros_msgs/State.h>
 #include <nav_msgs/Odometry.h>
 #include <ros/callback_queue.h>
 #include <ros/master.h>
@@ -52,6 +53,7 @@ public:
     prepareLandWorker();
     ros::NodeHandle watchdog(nh);
     watchdog.setCallbackQueue(&watchdog_queue_);
+    state_sub_ = watchdog.subscribe("/mavros/state", 1, &LioToMavros::stateCallback, this);
     watchdog_timer_ = watchdog.createSteadyTimer(
         ros::WallDuration(0.01), &LioToMavros::watchdogCallback, this);
     watchdog_spinner_.start();
@@ -90,37 +92,59 @@ private:
     }
   }
 
-  void watchdogCallback(const ros::SteadyTimerEvent&)
+  void stateCallback(const mavros_msgs::State::ConstPtr& msg)
   {
-    // Only this queue drives the task. Diagnostics take a snapshot under the same lock.
-    std::lock_guard<std::mutex> lock(land_mutex_);
-    if (land_task_.sent() || !ros::ok() || ros::isShuttingDown()) return;
+    // MAVROS latches /state. Do not act on an old heartbeat at startup.
+    const auto stamp = msg->header.stamp;
+    const double age = secondsBetween(ros::Time::now(), stamp);
+    const bool valid = msg->connected && !stamp.isZero() &&
+        age >= -kMaxFutureOffset && age < LandingTask::kStateTimeout;
 
+    std::lock_guard<std::mutex> lock(land_mutex_);
+    const bool was_pending = land_task_.pending();
+    land_task_.observe(steadyNow() - std::max(0.0, age), valid, msg->armed, msg->mode);
+    if (land_task_.monitoring()) land_result_ = "not requested";
+    if (was_pending && !land_task_.pending())
+      ROS_WARN("LAND task: %s (FCU mode: %s)", land_task_.name(), msg->mode.c_str());
+  }
+
+  void pollLandWorker(double now)
+  {
     using Result = BoundedProcess::Result;
-    const auto result = worker_.poll(steadyNow());
+    const auto result = worker_.poll(now);
+    if (result == Result::None) return;
     if (result == Result::Success) {
-      land_task_.markSent();
-      land_result_ = "AUTO.LAND request sent; single-flight task complete";
-      ROS_WARN("%s", land_result_.c_str());
+      land_result_ = "Mode request sent; awaiting FCU heartbeat";
       return;
     }
-    if (result == Result::Failed || result == Result::TimedOut) {
-      land_result_ = result == Result::TimedOut ? "LAND worker timed out and was reaped"
-                                               : "LAND worker failed";
-      next_worker_start_ = steadyNow() + kLandRetryInterval;
-      ROS_ERROR("%s; retrying in %.1f s", land_result_.c_str(), kLandRetryInterval);
-    }
+    land_result_ = result == Result::TimedOut ? "LAND worker timed out" : "LAND worker failed";
+    next_worker_start_ = now + kLandRetryInterval;
+    ROS_ERROR("%s", land_result_.c_str());
+  }
 
-    const auto fault = safety_->fault(steadyNow());
-    if (fault != SafetyMonitor::Fault::None && land_task_.latch())
-      ROS_ERROR("LIO failure: %s. LAND request pending.", faultName(fault));
+  void watchdogCallback(const ros::SteadyTimerEvent&)
+  {
+    if (!ros::ok() || ros::isShuttingDown()) return;
+    const double now = steadyNow();
+    const auto fault = safety_->fault(now);
+    std::lock_guard<std::mutex> lock(land_mutex_);
+    pollLandWorker(now);  // Always reap, even if the heartbeat arrived first.
+    if (fault != SafetyMonitor::Fault::None && land_task_.latch(now))
+      ROS_ERROR("LIO failure: %s. LAND task: %s", faultName(fault), land_task_.name());
 
+    if (!land_task_.monitoring() && !land_task_.pending()) return;
     if (!worker_.running()) return prepareLandWorker();
-    if (!land_task_.pending() || !worker_.ready() || !ros::ok() || ros::isShuttingDown()) return;
-    const int error = worker_.send(steadyNow(), land_service_timeout_);
-    land_result_ = error ? std::string("Cannot command LAND worker: ") + std::strerror(error)
-                         : "AUTO.LAND request in progress";
-    ROS_ERROR_THROTTLE(1.0, "%s", land_result_.c_str());
+    if (!worker_.ready() || !land_task_.canSend(now)) return;
+
+    const int error = worker_.send(now, land_service_timeout_);
+    if (error) {
+      land_result_ = std::string("Cannot command LAND worker: ") + std::strerror(error);
+      ROS_ERROR_THROTTLE(1.0, "%s", land_result_.c_str());
+      return;
+    }
+    land_task_.requested(now);
+    land_result_ = "AUTO.LAND request in progress";
+    ROS_WARN("%s", land_result_.c_str());
   }
 
   void reject(uint64_t& counter, const char* reason)
@@ -141,8 +165,8 @@ private:
     const ros::Time now = ros::Time::now();
     if (!ros::Time::isValid() || now.isZero() || stamp.isZero() || stamp.nsec >= 1000000000U)
       return reject(dropped_timestamp_count_, "invalid clock or stamp");
-    if (stamp < last_stamp_)
-      return reject(dropped_timestamp_count_, "out of order");
+    if (stamp <= last_stamp_)
+      return reject(dropped_timestamp_count_, "duplicate or out of order");
 
     last_delay_sec_ = secondsBetween(now, stamp);
     if (!validAge(last_delay_sec_))
@@ -180,12 +204,9 @@ private:
 
     if (published_count_ != 0) {
       const double dt = secondsBetween(stamp, last_stamp_);
-      if (dt <= 0.0)
-        return reject(dropped_timestamp_count_, "duplicate stamp");
       const double distance = (position - last_position_).norm();
       const double angle = Eigen::AngleAxisd(last_orientation_.inverse() * orientation).angle();
-      if (distance > std::max(max_position_jump_, max_linear_speed_ * dt) ||
-          distance / dt > max_linear_speed_ || angle / dt > max_angular_speed_rad_)
+      if (distance > max_linear_speed_ * dt || angle > max_angular_speed_rad_ * dt)
         return reject(dropped_drift_count_, "implausible motion");
     }
 
@@ -240,7 +261,6 @@ private:
     if (nominal_input_frequency_ == 0 && span >= 1.0) {
       nominal_input_frequency_ = hz;
       max_message_age_ = std::min(vision_pose_timeout_sec_, std::max(0.2, 3.0 / hz));
-      max_position_jump_ = 2.0 * max_linear_speed_ / hz;
     }
     return hz;
   }
@@ -275,16 +295,22 @@ private:
     std::unique_lock<std::mutex> lock(land_mutex_);
     const bool ready = worker_.ready();
     const bool pending = land_task_.pending();
-    const bool sent = land_task_.sent();
-    const std::string result = land_result_;
+    const bool confirmed = land_task_.confirmed();
+    const bool triggered = !land_task_.monitoring();
+    const bool eligible = land_task_.fresh(now.toSec());
+    const char* task_state = land_task_.name();
+    const std::string result = confirmed ? "FCU reports AUTO.LAND" :
+        triggered && !pending ? "FCU mode changed; retries stopped" : land_result_;
     lock.unlock();
 
     if (fault != SafetyMonitor::Fault::None)
       report(Status::ERROR, faultName(fault));
     else if (pending)
       report(Status::ERROR, "AUTO.LAND request pending despite input recovery");
-    else if (sent)
-      report(Status::WARN, "Single-flight LAND task complete; no further requests");
+    else if (triggered)
+      report(Status::WARN, result.c_str());
+    else if (land_enabled_ && !eligible)
+      report(Status::WARN, "LAND inhibited: waiting for fresh connected, armed FCU state");
     else if (land_enabled_ && !ready)
       report(Status::WARN, "LAND worker not ready");
     else if (!received_count_)
@@ -309,7 +335,7 @@ private:
     add("output_subscribers", std::to_string(subscribers));
     add("land_service", land_service_name_);
     add("land_worker_ready", ready ? "true" : "false");
-    const char* task_state = pending ? "Pending" : sent ? "Sent" : "Monitoring";
+    add("land_fcu_eligible", eligible ? "true" : "false");
     add("land_state", land_enabled_ ? task_state : "Disabled");
     add("received_count", std::to_string(received_count_));
     add("published_count", std::to_string(published_count_));
@@ -324,7 +350,7 @@ private:
     add("vision_pose_timeout_sec", std::to_string(vision_pose_timeout_sec_));
     add("land_service_timeout_sec", std::to_string(land_service_timeout_));
     add("vision_pose_timeout_protection_enabled", land_enabled_ ? "true" : "false");
-    add("auto_land_triggered", pending || sent ? "true" : "false");
+    add("auto_land_triggered", triggered ? "true" : "false");
     add("auto_land_result", result);
     diagnostics_pub_.publish(array);
   }
@@ -425,7 +451,7 @@ private:
              offset.x(), offset.y(), offset.z(), rpy.x(), rpy.y(), rpy.z());
   }
 
-  ros::Subscriber odom_sub_;
+  ros::Subscriber odom_sub_, state_sub_;
   ros::Publisher vision_pub_;
   ros::Publisher diagnostics_pub_;
   ros::SteadyTimer diagnostics_timer_;
@@ -433,7 +459,6 @@ private:
   Eigen::Isometry3d lio_from_fcu_;
   double max_linear_speed_;
   double max_angular_speed_rad_;
-  double max_position_jump_ = 2.0;
   double max_message_age_;
   double vision_pose_timeout_sec_;
   static constexpr double kMaxFutureOffset = 0.1;
