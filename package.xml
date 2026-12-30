@@ -1,11 +1,13 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>odom_to_mavros</name>
-  <version>0.0.0</version>
-  <description>Subscribe LIO odometry and forward position to MAVROS vision pose</description>
+  <version>0.1.0</version>
+  <description>ROS 1 odometry bridge for MAVROS with body-frame transforms, input validation and optional PX4 AUTO.LAND requests.</description>
 
-  <maintainer email="ocean@todo.todo">ocean</maintainer>
+  <maintainer email="151738567+kevintjq@users.noreply.github.com">kevintjq</maintainer>
   <license>MIT</license>
+  <url type="repository">https://github.com/kevintjq/odom_to_mavros</url>
+  <url type="bugtracker">https://github.com/kevintjq/odom_to_mavros/issues</url>
 
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>eigen</build_depend>

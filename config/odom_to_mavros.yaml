@@ -1,4 +1,4 @@
-# 安装外参：LIO 机体相对飞控机体（前、左、上）的位置和姿态。
+# 安装外参：里程计参考机体相对飞控机体（前、左、上）的位置和姿态。
 extrinsic:
   translation: {x: 0.0, y: 0.0, z: 0.0}                   # 米
   rotation: {unit: deg, roll: 0.0, pitch: 0.0, yaw: 0.0}  # 度

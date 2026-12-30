@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 370" width="1120" height="370" role="img" aria-labelledby="title">
+<title id="title">Odometry bridge and landing mode feedback</title>
+<defs><marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#202329"/></marker></defs>
+<rect width="1120" height="370" fill="white"/>
+<rect x="300" y="15" width="520" height="340" rx="16" fill="#f4f5f6" stroke="#c5c8cc"/>
+<g font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif" text-anchor="middle" fill="#202329">
+<text x="140" y="48" font-size="17" font-weight="600" fill="#202329">INPUT</text>
+<text x="560" y="48" font-size="22" font-weight="600" fill="#202329">odom_to_mavros</text>
+<text x="980" y="48" font-size="17" font-weight="600" fill="#202329">MAVROS  /  PX4</text>
+<rect x="20" y="75" width="240" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="140" y="112" font-size="21" font-weight="600" fill="#202329">Odometry</text>
+<text x="140" y="139" font-size="17" font-weight="400" fill="#454950">nav_msgs/Odometry</text>
+<rect x="325" y="75" width="215" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="432" y="112" font-size="21" font-weight="600" fill="#202329">Pose validation</text>
+<text x="432" y="139" font-size="17" font-weight="400" fill="#454950">Time and covariance</text>
+<rect x="580" y="75" width="215" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="687" y="112" font-size="21" font-weight="600" fill="#202329">Body transform</text>
+<text x="687" y="139" font-size="17" font-weight="400" fill="#454950">Motion checks</text>
+<rect x="860" y="75" width="240" height="82" rx="9" fill="#202329" stroke="#202329" stroke-width="1.6"/>
+<text x="980" y="112" font-size="21" font-weight="600" fill="white">Vision pose</text>
+<text x="980" y="139" font-size="17" font-weight="400" fill="#eceef1">PoseStamped</text>
+<path d="M260 116H325" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M540 116H580" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M795 116H860" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<rect x="20" y="238" width="240" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="140" y="275" font-size="21" font-weight="600" fill="#202329">FCU heartbeat</text>
+<text x="140" y="302" font-size="17" font-weight="400" fill="#454950">/mavros/state</text>
+<rect x="325" y="238" width="215" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="432" y="275" font-size="21" font-weight="600" fill="#202329">Health monitor</text>
+<text x="432" y="302" font-size="17" font-weight="400" fill="#454950">Age and reject ratio</text>
+<rect x="580" y="238" width="215" height="82" rx="9" fill="white" stroke="#202329" stroke-width="1.6"/>
+<text x="687" y="275" font-size="21" font-weight="600" fill="#202329">Landing task</text>
+<text x="687" y="302" font-size="17" font-weight="400" fill="#454950">Arming and mode</text>
+<rect x="860" y="238" width="240" height="82" rx="9" fill="#202329" stroke="#202329" stroke-width="1.6"/>
+<text x="980" y="275" font-size="21" font-weight="600" fill="white">AUTO.LAND</text>
+<text x="980" y="302" font-size="17" font-weight="400" fill="#eceef1">/mavros/set_mode</text>
+<path d="M432 157V238" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M688 157V182H485V238" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M540 279H580" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M795 279H860" fill="none" stroke="#202329" stroke-width="2" marker-end="url(#tip)"/>
+<path d="M140 320V338H688V320" fill="none" stroke="#202329" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#tip)"/>
+</g></svg>
