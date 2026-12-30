@@ -1,6 +1,21 @@
-# odom_to_mavros
+<h1 align="center">Odom to MAVROS</h1>
 
-[简体中文](README.md) · **English**　｜　ROS 1 · C++11 · Linux · [MIT](LICENSE)
+<p align="center">Odometry bridge · Body transforms · Fault detection and LAND mode confirmation</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/ROS-1-22314E?style=flat-square" alt="ROS1">
+  <img src="https://img.shields.io/badge/C%2B%2B-11-00599C?style=flat-square" alt="C++11">
+  <img src="https://img.shields.io/badge/Platform-Linux-555555?style=flat-square" alt="Linux">
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#interfaces-and-frames">Interfaces and frames</a> ·
+  <a href="#odometry-faults">Odometry faults</a> ·
+  <a href="README.md">简体中文</a></p>
+
+---
 
 Forward the pose from any compatible `nav_msgs/Odometry` source to MAVROS. The bridge preserves measurement timestamps, validates incoming poses and compensates for the mounting offset between bodies. On PX4, it can request `AUTO.LAND` after an odometry fault and confirm the mode through flight controller feedback.
 

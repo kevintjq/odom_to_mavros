@@ -1,6 +1,21 @@
-# odom_to_mavros
+<h1 align="center">Odom to MAVROS</h1>
 
-**简体中文** · [English](README_EN.md)　｜　ROS 1 · C++11 · Linux · [MIT](LICENSE)
+<p align="center">通用里程计桥接 · 机体外参转换 · 定位异常监测与 LAND 模式确认</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/ROS-1-22314E?style=flat-square" alt="ROS1">
+  <img src="https://img.shields.io/badge/C%2B%2B-11-00599C?style=flat-square" alt="C++11">
+  <img src="https://img.shields.io/badge/Platform-Linux-555555?style=flat-square" alt="Linux">
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#接口与外参">接口与外参</a> ·
+  <a href="#定位失效保护">定位失效保护</a> ·
+  <a href="README_EN.md">English</a></p>
+
+---
 
 将任意兼容的 `nav_msgs/Odometry` 中的位置和姿态转换为飞控机体位姿，通过 MAVROS 转发给飞控。桥接节点保留采集时间戳，检查数据质量，支持安装外参补偿。使用 PX4 时，可在定位失效后请求 `AUTO.LAND` 并确认模式。
 
